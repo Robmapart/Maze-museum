@@ -1,84 +1,143 @@
-import * as THREE from "three";
-import { empreinte, hauteurDe } from "./formes.js";
+// Plan du labyrinthe, vu de dessus.
+//   1 = mur, 0 = passage
+// Chaque ligne correspond à une rangée (axe z), chaque colonne à l'axe x.
+// La case [ligne z][colonne x] est centrée en (x * TAILLE_CASE, z * TAILLE_CASE).
 
-// Construit le sol et les murs à partir de la grille (voir data/labyrinthe.js).
-// Renvoie :
-//   murs         l'objet 3D qui contient tous les murs (utile pour le clic)
-//   boites       la zone occupée par chaque mur (utile pour les collisions)
-//   reconstruire à appeler quand la grille ou la forme des blocs a changé (mode édition des murs) :
-//                redessine les murs et remet à jour `boites`, qui est modifiée sur place
-export function construireLabyrinthe(scene, { grille, TAILLE_CASE, HAUTEUR_MUR }, chargeur) {
-    const lignes = grille.length;
-    const colonnes = Math.max(...grille.map((ligne) => ligne.length));
+export const TAILLE_CASE = 4;   // largeur d'une case, en mètres
+export const HAUTEUR_MUR = 4;
 
-    // --- Sol : un seul grand plan, avec le parquet répété une fois par case ---
+export const grille = [
+    [1,1,1,1,1,1,1,1,1,1,1,1,1],
+    [1,0,0,0,1,0,0,0,1,0,0,0,1],
+    [1,0,0,0,1,0,1,0,1,0,0,0,1],
+    [1,0,1,1,0,0,1,0,0,0,1,1,1],
+    [1,0,1,1,0,0,1,1,1,0,0,0,1],
+    [1,0,0,0,0,0,0,0,0,0,0,0,1],
+    [1,1,1,0,0,1,1,0,1,0,0,0,1],
+    [1,0,0,0,0,1,1,0,1,0,0,0,1],
+    [1,0,0,0,0,0,0,0,0,0,0,0,1],
+    [1,1,1,0,0,0,0,0,0,0,0,0,1],
+    [1,0,0,0,0,0,0,1,1,0,0,0,1],
+    [1,0,0,0,0,0,0,0,0,0,0,0,1],
+    [1,1,0,0,0,0,0,0,0,1,1,1,1],
+    // couloir vers la salle en losange
+    [1,0,0,1,1,0,1,1,0,0,1,0,1],
+    [1,0,0,1,1,0,1,1,0,0,1,0,1],
+    [1,0,0,1,1,0,1,1,0,0,1,0,1],
+    [1,0,0,1,1,0,1,1,0,0,1,0,1],
+    [1,0,0,1,1,0,1,1,0,0,0,0,1],
+    [1,0,0,1,1,0,1,1,0,0,1,1,1],
+    [0,0,0,1,1,0,1,1,0,0,0,0,0],
+    [0,0,0,1,1,0,1,1,0,1,0,0,0],
+    // salle en losange
+    [0,0,0,1,0,0,0,1,0,1,0,0,0],
+    [0,0,0,0,0,0,0,0,0,1,0,1,1],
+    [1,1,1,0,0,0,0,0,0,1,0,0,0],
+    [0,0,0,0,0,0,0,0,0,0,0,0,0],
+    [0,0,0,0,0,0,0,0,0,0,0,0,0],
+    [0,0,0,0,0,0,0,0,0,0,0,0,0],
+    [0,0,0,0,0,0,0,0,0,0,0,0,0],
+    [0,0,0,0,0,0,0,0,0,0,0,0,0],
+    [0,0,0,0,0,0,0,0,0,0,0,0,0],
+];
 
-    const textureSol = chargeur.load("assets/textures/parquet.jpg");
-    textureSol.colorSpace = THREE.SRGBColorSpace;
-    textureSol.wrapS = textureSol.wrapT = THREE.RepeatWrapping;
-    textureSol.repeat.set(colonnes, lignes);
+// Point de départ du visiteur (en mètres) et direction du regard (en radians)
+export const DEPART = { x: 4, z: 4, angle: 0 };
 
-    const sol = new THREE.Mesh(
-        new THREE.PlaneGeometry(colonnes * TAILLE_CASE, lignes * TAILLE_CASE),
-        new THREE.MeshStandardMaterial({ map: textureSol, roughness: 0.8 })
-    );
-    sol.rotation.x = -Math.PI / 2;   // à plat
-    // Les cases sont centrées sur x * TAILLE_CASE : on décale le plan d'une demi-case
-    sol.position.set((colonnes - 1) * TAILLE_CASE / 2, 0, (lignes - 1) * TAILLE_CASE / 2);
-    scene.add(sol);
-
-    // --- Murs : tous dessinés en une seule fois (InstancedMesh) ---
-
-    const textureMur = chargeur.load("assets/textures/pierre.jpg");
-    textureMur.colorSpace = THREE.SRGBColorSpace;
-    textureMur.wrapS = textureMur.wrapT = THREE.RepeatWrapping;
-    textureMur.repeat.set(2, 1);
-
-    // Une instance par case de la grille au maximum : on ne dessine que les `count` premières
-    const murs = new THREE.InstancedMesh(
-        new THREE.BoxGeometry(TAILLE_CASE, HAUTEUR_MUR, TAILLE_CASE),
-        new THREE.MeshStandardMaterial({ map: textureMur }),
-        lignes * colonnes
-    );
-
-    const matrice = new THREE.Matrix4();
-    const position = new THREE.Vector3();
-    const sansRotation = new THREE.Quaternion();
-    const echelle = new THREE.Vector3();
-    const boites = [];
-
-    function reconstruire() {
-        boites.length = 0;
-        let n = 0;
-        grille.forEach((ligne, z) => {
-            ligne.forEach((valeur, x) => {
-                if (valeur !== 1) return;
-
-                // Un mur plein remplit sa case ; un bloc réduit (voir formes.js) se place dans sa case
-                const bloc = empreinte(x, z, TAILLE_CASE);
-                const hauteur = hauteurDe(x, z, HAUTEUR_MUR);
-                const cx = x * TAILLE_CASE + bloc.centreX;
-                const cz = z * TAILLE_CASE + bloc.centreZ;
-
-                // La forme de base est un mur plein : on la déforme pour obtenir le bloc
-                position.set(cx, hauteur / 2, cz);
-                echelle.set(bloc.largeur / TAILLE_CASE, hauteur / HAUTEUR_MUR, bloc.profondeur / TAILLE_CASE);
-                matrice.compose(position, sansRotation, echelle);
-                murs.setMatrixAt(n++, matrice);
-
-                boites.push(new THREE.Box3(
-                    new THREE.Vector3(cx - bloc.largeur / 2, 0, cz - bloc.profondeur / 2),
-                    new THREE.Vector3(cx + bloc.largeur / 2, hauteur, cz + bloc.profondeur / 2)
-                ));
-            });
-        });
-        murs.count = n;
-        murs.instanceMatrix.needsUpdate = true;
-        murs.computeBoundingSphere();
-    }
-
-    reconstruire();
-    scene.add(murs);
-
-    return { murs, boites, reconstruire };
-}
+// Blocs dont la forme n'est pas celle d'un mur plein, en mètres (voir le mode édition des murs).
+//   case        [colonne, ligne] du bloc
+//   largeur     est-ouest ; profondeur : nord-sud ; hauteur : du sol au sommet (absent : mur plein)
+//   ancrage     [x, z], chacun de -1 (côté ouest / nord), 0 (centré) ou 1 (côté est / sud) :
+//               où le bloc réduit se place dans sa case
+export const formes = [
+    { case: [1, 0], profondeur: 1, ancrage: [0, -1] },
+    { case: [2, 0], profondeur: 1, ancrage: [0, -1] },
+    { case: [3, 0], profondeur: 1, ancrage: [0, -1] },
+    { case: [4, 0], profondeur: 1, ancrage: [0, -1] },
+    { case: [5, 0], profondeur: 1, ancrage: [0, -1] },
+    { case: [6, 0], profondeur: 1, ancrage: [0, -1] },
+    { case: [10, 0], profondeur: 1, ancrage: [0, -1] },
+    { case: [11, 0], profondeur: 1, ancrage: [0, -1] },
+    { case: [0, 1], largeur: 1, ancrage: [-1, 0] },
+    { case: [4, 1], largeur: 1, ancrage: [1, 0] },
+    { case: [12, 1], largeur: 1, ancrage: [1, 0] },
+    { case: [0, 2], largeur: 1, ancrage: [-1, 0] },
+    { case: [4, 2], largeur: 1, ancrage: [1, 0] },
+    { case: [6, 2], largeur: 1, ancrage: [1, 0] },
+    { case: [12, 2], largeur: 1, ancrage: [1, 0] },
+    { case: [0, 3], largeur: 1, ancrage: [-1, 0] },
+    { case: [2, 3], profondeur: 3, hauteur: 12, ancrage: [0, 1] },
+    { case: [3, 3], profondeur: 2, ancrage: [0, 1] },
+    { case: [6, 3], largeur: 1, ancrage: [1, 0] },
+    { case: [12, 3], largeur: 1, ancrage: [1, 0] },
+    { case: [0, 4], largeur: 1, ancrage: [-1, 0] },
+    { case: [2, 4], largeur: 2, hauteur: 12, ancrage: [1, 0] },
+    { case: [3, 4], hauteur: 8 },
+    { case: [6, 4], largeur: 1, ancrage: [1, 0] },
+    { case: [12, 4], largeur: 1, ancrage: [1, 0] },
+    { case: [0, 5], largeur: 1, ancrage: [-1, 0] },
+    { case: [0, 7], largeur: 1, ancrage: [-1, 0] },
+    { case: [0, 8], largeur: 1, ancrage: [-1, 0] },
+    { case: [12, 8], largeur: 1, ancrage: [1, 0] },
+    { case: [12, 9], largeur: 1, ancrage: [1, 0] },
+    { case: [0, 10], largeur: 1, ancrage: [-1, 0] },
+    { case: [12, 10], largeur: 1, ancrage: [1, 0] },
+    { case: [0, 11], largeur: 1, ancrage: [-1, 0] },
+    { case: [12, 11], largeur: 1, ancrage: [1, 0] },
+    { case: [0, 13], largeur: 1, ancrage: [-1, 0] },
+    { case: [3, 13], largeur: 2, ancrage: [-1, 0] },
+    { case: [4, 13], largeur: 1, ancrage: [1, 0] },
+    { case: [6, 13], largeur: 1, ancrage: [-1, 0] },
+    { case: [7, 13], largeur: 2, ancrage: [1, 0] },
+    { case: [10, 13], largeur: 3 },
+    { case: [12, 13], largeur: 1, ancrage: [1, 0] },
+    { case: [0, 14], largeur: 1, ancrage: [-1, 0] },
+    { case: [3, 14], largeur: 2, ancrage: [-1, 0] },
+    { case: [4, 14], largeur: 1, ancrage: [1, 0] },
+    { case: [6, 14], largeur: 1, ancrage: [-1, 0] },
+    { case: [7, 14], largeur: 2, ancrage: [1, 0] },
+    { case: [10, 14], largeur: 3 },
+    { case: [12, 14], largeur: 1, ancrage: [1, 0] },
+    { case: [0, 15], largeur: 1, ancrage: [-1, 0] },
+    { case: [3, 15], largeur: 2, ancrage: [-1, 0] },
+    { case: [4, 15], largeur: 1, ancrage: [1, 0] },
+    { case: [6, 15], largeur: 1, ancrage: [-1, 0] },
+    { case: [7, 15], largeur: 2, ancrage: [1, 0] },
+    { case: [10, 15], largeur: 3 },
+    { case: [12, 15], largeur: 1, ancrage: [1, 0] },
+    { case: [0, 16], largeur: 1, ancrage: [-1, 0] },
+    { case: [3, 16], largeur: 2, ancrage: [-1, 0] },
+    { case: [4, 16], largeur: 1, ancrage: [1, 0] },
+    { case: [6, 16], largeur: 1, ancrage: [-1, 0] },
+    { case: [7, 16], largeur: 2, ancrage: [1, 0] },
+    { case: [10, 16], largeur: 3 },
+    { case: [12, 16], largeur: 1, ancrage: [1, 0] },
+    { case: [0, 17], largeur: 1, ancrage: [-1, 0] },
+    { case: [3, 17], largeur: 2, ancrage: [-1, 0] },
+    { case: [4, 17], largeur: 1, ancrage: [1, 0] },
+    { case: [6, 17], largeur: 1, ancrage: [-1, 0] },
+    { case: [7, 17], largeur: 2, ancrage: [1, 0] },
+    { case: [12, 17], largeur: 1, ancrage: [1, 0] },
+    { case: [0, 18], largeur: 1, ancrage: [-1, 0] },
+    { case: [3, 18], largeur: 2, ancrage: [-1, 0] },
+    { case: [4, 18], largeur: 1, ancrage: [1, 0] },
+    { case: [6, 18], largeur: 1, ancrage: [-1, 0] },
+    { case: [7, 18], largeur: 2, ancrage: [1, 0] },
+    { case: [3, 19], largeur: 2, ancrage: [-1, 0] },
+    { case: [4, 19], largeur: 1, ancrage: [1, 0] },
+    { case: [6, 19], largeur: 1, ancrage: [-1, 0] },
+    { case: [7, 19], largeur: 2, ancrage: [1, 0] },
+    { case: [3, 20], largeur: 2, ancrage: [-1, 0] },
+    { case: [4, 20], largeur: 1, ancrage: [1, 0] },
+    { case: [6, 20], largeur: 1, ancrage: [-1, 0] },
+    { case: [7, 20], largeur: 2, ancrage: [1, 0] },
+    { case: [9, 20], largeur: 1, ancrage: [1, 0] },
+    { case: [3, 21], largeur: 2, ancrage: [-1, 0] },
+    { case: [7, 21], largeur: 2, ancrage: [1, 0] },
+    { case: [9, 21], largeur: 1, ancrage: [1, 0] },
+    { case: [9, 22], largeur: 1, ancrage: [1, 0] },
+    { case: [0, 23], profondeur: 1, ancrage: [0, 1] },
+    { case: [1, 23], profondeur: 1, ancrage: [0, 1] },
+    { case: [2, 23], profondeur: 1, ancrage: [0, 1] },
+    { case: [9, 23], largeur: 1, ancrage: [1, 0] },
+];
